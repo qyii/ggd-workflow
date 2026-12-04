@@ -40,16 +40,16 @@ jobs:
       # Security: pin checkout to the exact immutable SHA of this reusable workflow
       # and disable credential persistence. Never checkout untrusted PR code.
       - name: Checkout trusted review script
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: qyii/ggd-workflow
-          ref: v1.0.1
+          ref: v1.0.2
           persist-credentials: false
           sparse-checkout: |
             scripts/pr-review.mjs
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
