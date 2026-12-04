@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: qyii/ggd-workflow
-          ref: ${{ github.workflow_sha }}
+          ref: v1.0.1
           persist-credentials: false
           sparse-checkout: |
             scripts/pr-review.mjs
