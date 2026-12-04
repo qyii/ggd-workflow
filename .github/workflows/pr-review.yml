@@ -37,13 +37,13 @@ jobs:
       pull-requests: write
       issues: write
     steps:
-      # Security: pin checkout to the exact immutable SHA of this reusable workflow
+      # Security: pin checkout to an immutable 40-char commit SHA of scripts/pr-review.mjs
       # and disable credential persistence. Never checkout untrusted PR code.
       - name: Checkout trusted review script
         uses: actions/checkout@v7
         with:
           repository: qyii/ggd-workflow
-          ref: v1.0.2
+          ref: f5109c476ef458a95111f9b55ce96cece2708227 # immutable SHA of scripts/pr-review.mjs
           persist-credentials: false
           sparse-checkout: |
             scripts/pr-review.mjs

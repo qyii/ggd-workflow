@@ -9,7 +9,7 @@
 ## 1. AI PR Review（OpenRouter，默认 `minimax/minimax-m4`）
 
 特点：
-- 仅运行本仓库同版不可变提交（`github.workflow_sha`）中的受信脚本，绝不执行业务 PR 中的未合并代码；
+- 仅检出本仓库固定 40 位不可变 commit SHA 中的受信脚本（`scripts/pr-review.mjs`），绝不执行业务 PR 中的未合并代码；
 - 基于 `pull_request` 触发，**仅针对同仓库非 Draft PR 生效**（外部 fork PR 默认跳过，不暴露 Secret）；
 - 输出 **评分（x/10）+ 结论（`LGTM` / `REQUEST_CHANGES`）+ Critical / Warning / Suggestion**；
 - **Critical 一票否决**：存在任意 Critical 时强制 `REQUEST_CHANGES` 并返回非零状态；
@@ -36,6 +36,7 @@ concurrency:
 jobs:
   review:
     if: github.event.pull_request.draft == false
+    # 生产环境建议锁定为完整 40 位 commit SHA（例如 @<commit-sha> # v1.0.3），避免可变标签漂移
     uses: qyii/ggd-workflow/.github/workflows/pr-review.yml@v1
     with:
       model: minimax/minimax-m4
