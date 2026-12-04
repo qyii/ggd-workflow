@@ -1,0 +1,67 @@
+name: Reusable AI PR Review
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: "OpenRouter model ID"
+        required: false
+        type: string
+        default: "minimax/minimax-m4"
+      reasoning_effort:
+        description: "Reasoning effort passed to OpenRouter (none|low|medium|high)"
+        required: false
+        type: string
+        default: "low"
+      fail_on_request_changes:
+        description: "Exit non-zero when verdict is REQUEST_CHANGES"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      OPENROUTER_API_KEY:
+        description: "OpenRouter API key"
+        required: true
+
+jobs:
+  review:
+    name: OpenRouter AI PR Review
+    # Same-repo non-draft PRs only (fork PRs do not receive repository secrets).
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      # Security: pin checkout to the exact immutable SHA of this reusable workflow
+      # and disable credential persistence. Never checkout untrusted PR code.
+      - name: Checkout trusted review script
+        uses: actions/checkout@v4
+        with:
+          repository: qyii/ggd-workflow
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/pr-review.mjs
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run AI PR Review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_REVIEW_MODEL: ${{ inputs.model }}
+          OPENROUTER_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          FAIL_ON_REQUEST_CHANGES: ${{ inputs.fail_on_request_changes }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/pr-review.mjs

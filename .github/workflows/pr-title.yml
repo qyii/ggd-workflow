@@ -1,0 +1,37 @@
+name: Reusable PR Title Check
+
+on:
+  workflow_call:
+    inputs:
+      allowed_types:
+        description: "Pipe-separated Conventional Commits types"
+        required: false
+        type: string
+        default: "feat|fix|refactor|docs|test|chore|perf|style"
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: PR Title (Conventional Commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title
+        uses: actions/github-script@v7
+        env:
+          ALLOWED_TYPES: ${{ inputs.allowed_types }}
+        with:
+          script: |
+            const title = context.payload.pull_request?.title ?? '';
+            const types = process.env.ALLOWED_TYPES || 'feat|fix|refactor|docs|test|chore|perf|style';
+            const pattern = new RegExp(`^(${types})(\\([a-z0-9._/-]+\\))?(!)?: .+`);
+            if (!pattern.test(title)) {
+              core.setFailed(
+                `PR 标题不符合 Conventional Commits 规范: "${title}"\n` +
+                `允许的 type: ${types}\n` +
+                `示例: feat(desktop): add bubble window animation`
+              );
+            } else {
+              core.info(`PR title OK: ${title}`);
+            }
