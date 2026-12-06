@@ -18,6 +18,26 @@ on:
         required: false
         type: boolean
         default: true
+      max_diff_chars:
+        description: "Per-chunk diff character budget (10000-250000)"
+        required: false
+        type: number
+        default: 120000
+      max_single_file_chars:
+        description: "Per-segment character limit before hunk splitting (2000-100000)"
+        required: false
+        type: number
+        default: 30000
+      max_chunks:
+        description: "Maximum review chunks for large/init PRs (1-10)"
+        required: false
+        type: number
+        default: 6
+      max_cost_usd:
+        description: "Hard USD spending cap per PR review run (0.05-5.0)"
+        required: false
+        type: number
+        default: 0.5
     secrets:
       OPENROUTER_API_KEY:
         description: "OpenRouter API key"
@@ -37,19 +57,33 @@ jobs:
       pull-requests: write
       issues: write
     steps:
-      # Security: pin checkout to an immutable 40-char commit SHA of scripts/pr-review.mjs
-      # and disable credential persistence. Never checkout untrusted PR code.
+      # Guard: verify job.workflow_repository and job.workflow_sha are populated
+      # so checkout never falls back to a mutable default branch.
+      - name: Verify trusted reusable workflow identity
+        env:
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          if [ -z "$WORKFLOW_REPO" ] || ! printf '%s' "$WORKFLOW_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Missing or invalid job.workflow_sha ($WORKFLOW_SHA) for $WORKFLOW_REPO"
+            exit 1
+          fi
+          echo "Resolved trusted workflow: ${WORKFLOW_REPO}@${WORKFLOW_SHA} (${WORKFLOW_REF})"
+
+      # Security: checkout strictly from the exact immutable commit SHA of this
+      # reusable workflow, with credential persistence disabled. Never checkout untrusted PR code.
       - name: Checkout trusted review script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: qyii/ggd-workflow
-          ref: f5109c476ef458a95111f9b55ce96cece2708227 # immutable SHA of scripts/pr-review.mjs
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts/pr-review.mjs
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
 
@@ -60,6 +94,11 @@ jobs:
           OPENROUTER_REVIEW_MODEL: ${{ inputs.model }}
           OPENROUTER_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
           FAIL_ON_REQUEST_CHANGES: ${{ inputs.fail_on_request_changes }}
+          MAX_DIFF_CHARS: ${{ inputs.max_diff_chars }}
+          MAX_SINGLE_FILE_CHARS: ${{ inputs.max_single_file_chars }}
+          MAX_CHUNKS: ${{ inputs.max_chunks }}
+          MAX_COST_USD: ${{ inputs.max_cost_usd }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

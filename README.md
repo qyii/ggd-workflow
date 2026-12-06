@@ -9,13 +9,19 @@
 ## 1. AI PR Review（OpenRouter，默认 `minimax/minimax-m4`）
 
 特点：
-- 仅检出本仓库固定 40 位不可变 commit SHA 中的受信脚本（`scripts/pr-review.mjs`），绝不执行业务 PR 中的未合并代码；
+- **同源防篡改与零执行 PR 代码**：通过 GitHub 官方内置的 `job.workflow_repository` + `job.workflow_sha`（并前置校验 40 位 SHA 格式）精准检出与当前被调工作流同版本的 `scripts/pr-review.mjs`，绝不检出或执行业务 PR 中的未合并代码；所有第三方 Action 均锁定至 40 位不可变 commit SHA；
+- **面向大 PR / init 提交的分片审阅（Map-Reduce）**：
+  - 默认单次预算 `120,000` 字符（单段 `30,000` 字符），支持通过 `inputs` 覆写；
+  - 变更文件按风险显式排序（`P0-security` → `P1-core` → `P2-config` → `P3-ui` → `P4-test` → `P5-docs`），超大单文件按 `@@` diff hunk 边界切分不丢尾部改动；
+  - GitHub REST API 未返回 `patch` 的大文本文件自动尝试从 PR `.diff` 端点补拉；
+  - 超出单次预算自动分片审阅并汇总（默认最多 `6` 批、硬费用上限 `$0.50`）；
+  - **严格安全不变量**：任何分片产出的 Critical 由代码硬保留（Reduce 绝不可删除或降级）；二进制/锁文件跳过不计入风险；若仍有源码/配置文件未审阅或分片失败，则禁止静默自动 `LGTM` 并列出缺口转人工复核；
 - 基于 `pull_request` 触发，**仅针对同仓库非 Draft PR 生效**（外部 fork PR 默认跳过，不暴露 Secret）；
-- 输出 **评分（x/10）+ 结论（`LGTM` / `REQUEST_CHANGES`）+ Critical / Warning / Suggestion**；
-- **Critical 一票否决**：存在任意 Critical 时强制 `REQUEST_CHANGES` 并返回非零状态；
-- **原地更新同一条评论**，自动累计每一轮的审阅记录表（轮次 / Commit / 评分与结论 / 具体情况 / UTC+8 时间）。
+- **原地更新同一条评论**，自动累计每一轮的审阅记录表（轮次 / Commit / 评分与结论 / 具体情况 / UTC+8 时间），并在页脚记录当次解析到的 `ggd-workflow` commit SHA、分片数与费用。
 
 ### 业务仓库接入方式（`.github/workflows/pr-review.yml`）
+
+同账号（`qyii`）名下的业务仓库统一引用受控浮动主版本标签 **`@v1`**（无需每次升级都逐仓修改 40 位 SHA；破坏性变更升 `@v2`）：
 
 ```yaml
 name: AI PR Review (MiniMax M4)
@@ -36,10 +42,14 @@ concurrency:
 jobs:
   review:
     if: github.event.pull_request.draft == false
-    # 生产环境建议锁定为完整 40 位 commit SHA（例如 @<commit-sha> # v1.0.3），避免可变标签漂移
     uses: qyii/ggd-workflow/.github/workflows/pr-review.yml@v1
     with:
       model: minimax/minimax-m4
+      # 可选按需调优（以下为默认值）：
+      # max_diff_chars: 120000
+      # max_single_file_chars: 30000
+      # max_chunks: 6
+      # max_cost_usd: 0.5
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```
@@ -48,10 +58,31 @@ jobs:
 
 ---
 
-## 2. PR 标题 Conventional Commits 校验
+## 2. PR 标题 Conventional Commits 校验（`.github/workflows/pr-title.yml`）
 
 ```yaml
+name: PR Title Check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pr-title:
     uses: qyii/ggd-workflow/.github/workflows/pr-title.yml@v1
 ```
+
+---
+
+## 3. 发版与 `@v1` 浮动标签推进规范
+
+1. 所有变更先通过 PR 合入 `main` 并通过 `CI`（语法、单测、第三方 Action 40 位 SHA 校验）。
+2. 在 `main` 上打不可变具体版本 annotated tag（如 `v1.1.0`）留作回滚锚点。
+3. 确认无误并经仓库维护者授权后，将浮动 annotated tag `v1` 推进至该版本，下游引用 `@v1` 的全部仓库即自动生效；如遇异常可随时将 `v1` 回指上一个 `v1.x.y` tag。
+4. 建议在 GitHub 账号启用 2FA 并为 `v*` 配置 Tag Protection 规则。
