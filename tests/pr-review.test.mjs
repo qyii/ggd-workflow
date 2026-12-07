@@ -7,6 +7,7 @@ import {
   classifyFilePriority,
   finalizeCombinedReview,
   parseRawUnifiedDiff,
+  requestOpenRouterReview,
   sortFilesByRisk,
   splitPatchByHunks,
 } from "../scripts/pr-review.mjs";
@@ -168,4 +169,92 @@ test("buildCommentBody renders rolling history, workflow SHA, chunks, and separa
   assert.ok(body.includes("chunks: 2/2"));
   assert.ok(body.includes("不计入风险"));
   assert.ok(!body.includes("未审阅文件"));
+});
+
+test("requestOpenRouterReview retries without reasoning when finish_reason=length returns empty content and accumulates cost", async () => {
+  const seenPayloads = [];
+  let callCount = 0;
+  const fakeFetch = async (_url, init) => {
+    seenPayloads.push(JSON.parse(init.body));
+    callCount++;
+    if (callCount === 1) {
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ finish_reason: "length", message: { content: "" } }],
+          usage: { cost: 0.015 },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: JSON.stringify({
+                score: 8,
+                verdict: "LGTM",
+                summary: "审阅通过",
+                critical: [],
+                warning: [],
+                suggestion: [],
+              }),
+            },
+          },
+        ],
+        usage: { cost: 0.012 },
+      }),
+    };
+  };
+
+  const result = await requestOpenRouterReview({
+    fetchImpl: fakeFetch,
+    apiKey: "test-key",
+    model: "minimax/minimax-m4",
+    reasoningEffort: "low",
+    repo: "qyii/clipdrop",
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    maxTokens: 8192,
+    logger: { warn: () => {} },
+  });
+
+  assert.equal(callCount, 2);
+  assert.deepEqual(seenPayloads[0].reasoning, { effort: "low" });
+  assert.equal(seenPayloads[0].max_tokens, 8192);
+  assert.equal(seenPayloads[1].reasoning, undefined);
+  assert.equal(seenPayloads[1].max_tokens, 16384);
+  assert.equal(result.verdict, "LGTM");
+  assert.equal(result.score, 8);
+  assert.ok(Math.abs(result.cost - 0.027) < 1e-9);
+});
+
+test("requestOpenRouterReview throws when finish_reason=stop returns empty content without retrying", async () => {
+  let callCount = 0;
+  const fakeFetch = async () => {
+    callCount++;
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ finish_reason: "stop", message: { content: "" } }],
+        usage: { cost: 0.005 },
+      }),
+    };
+  };
+
+  await assert.rejects(
+    () =>
+      requestOpenRouterReview({
+        fetchImpl: fakeFetch,
+        apiKey: "test-key",
+        model: "minimax/minimax-m4",
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        logger: { warn: () => {} },
+      }),
+    /OpenRouter returned empty message content/
+  );
+  assert.equal(callCount, 1);
 });

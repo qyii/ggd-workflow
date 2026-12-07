@@ -22,7 +22,7 @@ on:
         description: "Per-chunk diff character budget (10000-250000)"
         required: false
         type: number
-        default: 120000
+        default: 70000
       max_single_file_chars:
         description: "Per-segment character limit before hunk splitting (2000-100000)"
         required: false
