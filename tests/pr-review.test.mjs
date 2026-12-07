@@ -8,6 +8,7 @@ import {
   finalizeCombinedReview,
   parseRawUnifiedDiff,
   requestOpenRouterReview,
+  shouldSkipCommentUpdate,
   sortFilesByRisk,
   splitPatchByHunks,
 } from "../scripts/pr-review.mjs";
@@ -257,4 +258,9 @@ test("requestOpenRouterReview throws when finish_reason=stop returns empty conte
     /OpenRouter returned empty message content/
   );
   assert.equal(callCount, 1);
+});
+
+test("shouldSkipCommentUpdate skips PR comment updates whenever any chunk review call fails", () => {
+  assert.equal(shouldSkipCommentUpdate({ chunkErrors: [] }), false);
+  assert.equal(shouldSkipCommentUpdate({ chunkErrors: ["chunk 1: OpenRouter API 502"] }), true);
 });

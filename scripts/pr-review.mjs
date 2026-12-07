@@ -651,6 +651,10 @@ export async function requestOpenRouterReview({
   }
 }
 
+export function shouldSkipCommentUpdate({ chunkErrors = [] } = {}) {
+  return Array.isArray(chunkErrors) && chunkErrors.length > 0;
+}
+
 async function runCli() {
   const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
   const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
@@ -881,6 +885,12 @@ async function runCli() {
         unreviewedFiles.push(`${fname} (chunk ${i + 1} review failed)`);
       }
     }
+  }
+
+  if (shouldSkipCommentUpdate({ chunkErrors })) {
+    fail(
+      `Aborting without updating PR review comment because ${chunkErrors.length}/${effectiveChunks.length} chunk(s) failed: ${chunkErrors.join("; ")}`
+    );
   }
 
   let reduced = null;
