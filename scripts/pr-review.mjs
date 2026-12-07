@@ -16,10 +16,12 @@ const COMMENT_MARKER = "<!-- jiminai-pr-review-bot -->";
 const HISTORY_START = "<!-- review-history-start -->";
 const HISTORY_END = "<!-- review-history-end -->";
 
-export const DEFAULT_MAX_DIFF_CHARS = 120000;
+export const DEFAULT_MAX_DIFF_CHARS = 70000;
 export const DEFAULT_MAX_SINGLE_FILE_CHARS = 30000;
 export const DEFAULT_MAX_CHUNKS = 6;
 export const DEFAULT_MAX_COST_USD = 0.5;
+export const DEFAULT_MAX_COMPLETION_TOKENS = 8192;
+export const RETRY_MAX_COMPLETION_TOKENS = 16384;
 export const MAX_RAW_DIFF_BYTES = 2 * 1024 * 1024;
 
 export const IGNORED_PATCH_PATTERNS = [
@@ -561,6 +563,98 @@ function fail(msg) {
   process.exit(1);
 }
 
+export async function requestOpenRouterReview({
+  fetchImpl = fetch,
+  apiKey,
+  model,
+  reasoningEffort = "low",
+  repo = "",
+  systemPrompt,
+  userPrompt,
+  maxTokens = DEFAULT_MAX_COMPLETION_TOKENS,
+  logger = console,
+}) {
+  const attempts = [
+    { maxTokens, reasoningEffort },
+    {
+      maxTokens: Math.min(RETRY_MAX_COMPLETION_TOKENS, Math.max(maxTokens * 2, 12000)),
+      reasoningEffort: "none",
+    },
+  ];
+  let accumulatedCost = 0;
+
+  for (let idx = 0; idx < attempts.length; idx++) {
+    const attempt = attempts[idx];
+    const payload = {
+      model,
+      temperature: 0.2,
+      max_tokens: attempt.maxTokens,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    };
+    if (attempt.reasoningEffort && attempt.reasoningEffort !== "none") {
+      payload.reasoning = { effort: attempt.reasoningEffort };
+    }
+
+    const res = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": `https://github.com/${repo}`,
+        "X-Title": "ggd-workflow PR Review Bot",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`OpenRouter API ${res.status}: ${errText.slice(0, 600)}`);
+    }
+
+    const data = await res.json();
+    const cost = typeof data?.usage?.cost === "number" ? data.usage.cost : 0;
+    accumulatedCost += cost;
+
+    const choice = data?.choices?.[0];
+    const content = choice?.message?.content;
+    const finishReason = choice?.finish_reason;
+    const canRetry = idx + 1 < attempts.length && finishReason === "length";
+
+    if (!content) {
+      if (canRetry) {
+        logger?.warn?.(
+          `[ggd-review] OpenRouter returned empty content with finish_reason=length (max_tokens=${attempt.maxTokens}); retrying without reasoning at max_tokens=${attempts[idx + 1].maxTokens}`
+        );
+        continue;
+      }
+      throw new Error(
+        `OpenRouter returned empty message content (finish_reason=${finishReason}, usage=${JSON.stringify(data?.usage || {})}).`
+      );
+    }
+
+    try {
+      const parsed = parseJsonResponse(content);
+      const validated = validateReviewPayload(parsed);
+      return { ...validated, cost: accumulatedCost };
+    } catch (err) {
+      if (canRetry) {
+        logger?.warn?.(
+          `[ggd-review] OpenRouter JSON truncated with finish_reason=length (max_tokens=${attempt.maxTokens}); retrying without reasoning at max_tokens=${attempts[idx + 1].maxTokens}`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export function shouldSkipCommentUpdate({ chunkErrors = [] } = {}) {
+  return Array.isArray(chunkErrors) && chunkErrors.length > 0;
+}
+
 async function runCli() {
   const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
   const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
@@ -662,49 +756,16 @@ async function runCli() {
     return items;
   }
 
-  async function callOpenRouterJson(systemPrompt, userPrompt, maxTokens = 4500) {
-    const payload = {
+  async function callOpenRouterJson(systemPrompt, userPrompt, maxTokens = DEFAULT_MAX_COMPLETION_TOKENS) {
+    return requestOpenRouterReview({
+      apiKey: OPENROUTER_API_KEY,
       model: MODEL,
-      temperature: 0.2,
-      max_tokens: maxTokens,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-    };
-    if (REASONING_EFFORT && REASONING_EFFORT !== "none") {
-      payload.reasoning = { effort: REASONING_EFFORT };
-    }
-
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": `https://github.com/${REPO}`,
-        "X-Title": "ggd-workflow PR Review Bot",
-      },
-      body: JSON.stringify(payload),
+      reasoningEffort: REASONING_EFFORT,
+      repo: REPO,
+      systemPrompt,
+      userPrompt,
+      maxTokens,
     });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`OpenRouter API ${res.status}: ${errText.slice(0, 600)}`);
-    }
-
-    const data = await res.json();
-    const choice = data?.choices?.[0];
-    const content = choice?.message?.content;
-    if (!content) {
-      throw new Error(
-        `OpenRouter returned empty message content (finish_reason=${choice?.finish_reason}, usage=${JSON.stringify(data?.usage || {})}).`
-      );
-    }
-
-    const parsed = parseJsonResponse(content);
-    const validated = validateReviewPayload(parsed);
-    const cost = typeof data?.usage?.cost === "number" ? data.usage.cost : 0;
-    return { ...validated, cost };
   }
 
   console.log(
@@ -814,7 +875,7 @@ async function runCli() {
       console.log(
         `[ggd-review] Reviewing chunk ${i + 1}/${effectiveChunks.length} (${chunk.files.length} files, ${chunk.text.length} chars)`
       );
-      const res = await callOpenRouterJson(systemPrompt, userPrompt, 5000);
+      const res = await callOpenRouterJson(systemPrompt, userPrompt, DEFAULT_MAX_COMPLETION_TOKENS);
       totalCostUsd += res.cost;
       chunkReviews.push(res);
     } catch (err) {
@@ -824,6 +885,12 @@ async function runCli() {
         unreviewedFiles.push(`${fname} (chunk ${i + 1} review failed)`);
       }
     }
+  }
+
+  if (shouldSkipCommentUpdate({ chunkErrors })) {
+    fail(
+      `Aborting without updating PR review comment because ${chunkErrors.length}/${effectiveChunks.length} chunk(s) failed: ${chunkErrors.join("; ")}`
+    );
   }
 
   let reduced = null;
